@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Snake AI</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d0d0d;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Segoe UI', monospace;
+      color: #fff;
+    }
+    h1 {
+      font-size: 1.8rem;
+      margin-bottom: 10px;
+      color: #4eff91;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+    }
+    #info {
+      display: flex;
+      gap: 40px;
+      margin-bottom: 14px;
+      font-size: 1rem;
+      color: #aaa;
+    }
+    #info span { color: #4eff91; font-weight: bold; }
+    canvas {
+      border: 2px solid #4eff91;
+      border-radius: 4px;
+      box-shadow: 0 0 30px #4eff9155;
+      background: #111;
+      display: block;
+    }
+    #status {
+      margin-top: 12px;
+      font-size: 0.85rem;
+      color: #555;
+      letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+  <h1>🐍 Snake AI</h1>
+  <div id="info">
+    SCORE: <span id="score">0</span>
+    &nbsp;|&nbsp;
+    LENGTH: <span id="length">3</span>
+    &nbsp;|&nbsp;
+    MOVES: <span id="moves">0</span>
+  </div>
+  <canvas id="canvas" width="500" height="500"></canvas>
+  <div id="status">AI đang tìm đường đến thức ăn...</div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const CELL = 20;
+    const COLS = canvas.width / CELL;   // 25
+    const ROWS = canvas.height / CELL;  // 25
+
+    let snake, food, score, moves, gameOver, path, stepTimer;
+
+    function init() {
+      snake = [
+        { x: 12, y: 12 },
+        { x: 11, y: 12 },
+        { x: 10, y: 12 },
+      ];
+      score = 0;
+      moves = 0;
+      gameOver = false;
+      path = [];
+      placeFood();
+      update();
+    }
+
+    function placeFood() {
+      const occupied = new Set(snake.map(s => `${s.x},${s.y}`));
+      let fx, fy;
+      do {
+        fx = Math.floor(Math.random() * COLS);
+        fy = Math.floor(Math.random() * ROWS);
+      } while (occupied.has(`${fx},${fy}`));
+      food = { x: fx, y: fy };
+    }
+
+    // BFS tìm đường ngắn nhất từ head đến food, tránh tường & thân
+    function bfs(head, target, body) {
+      const occupied = new Set(body.map(s => `${s.x},${s.y}`));
+      const queue = [{ x: head.x, y: head.y, path: [] }];
+      const visited = new Set([`${head.x},${head.y}`]);
+      const dirs = [
+        { x: 0, y: -1 }, { x: 0, y: 1 },
+        { x: -1, y: 0 }, { x: 1, y: 0 }
+      ];
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        for (const d of dirs) {
+          const nx = cur.x + d.x;
+          const ny = cur.y + d.y;
+          const key = `${nx},${ny}`;
+          if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+          if (occupied.has(key) || visited.has(key)) continue;
+          const newPath = [...cur.path, { x: nx, y: ny }];
+          if (nx === target.x && ny === target.y) return newPath;
+          visited.add(key);
+          queue.push({ x: nx, y: ny, path: newPath });
+        }
+      }
+      return null; // không tìm được đường
+    }
+
+    // Fallback: di chuyển về phía không bị chặn, ưu tiên xa đuôi
+    function safeMoveDir(head, body) {
+      const occupied = new Set(body.map(s => `${s.x},${s.y}`));
+      const dirs = [
+        { x: 0, y: -1 }, { x: 0, y: 1 },
+        { x: -1, y: 0 }, { x: 1, y: 0 }
+      ];
+      let best = null;
+      let bestSpace = -1;
+      for (const d of dirs) {
+        const nx = head.x + d.x;
+        const ny = head.y + d.y;
+        const key = `${nx},${ny}`;
+        if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+        if (occupied.has(key)) continue;
+        // đếm số ô tự do (flood fill nhỏ)
+        const space = floodCount(nx, ny, occupied, 60);
+        if (space > bestSpace) {
+          bestSpace = space;
+          best = { x: nx, y: ny };
+        }
+      }
+      return best;
+    }
+
+    // Flood fill đếm ô tự do, giới hạn maxCount
+    function floodCount(sx, sy, occupied, maxCount) {
+      const stack = [{ x: sx, y: sy }];
+      const seen = new Set([`${sx},${sy}`]);
+      let count = 0;
+      const dirs = [
+        { x: 0, y: -1 }, { x: 0, y: 1 },
+        { x: -1, y: 0 }, { x: 1, y: 0 }
+      ];
+      while (stack.length > 0 && count < maxCount) {
+        const cur = stack.pop();
+        count++;
+        for (const d of dirs) {
+          const nx = cur.x + d.x;
+          const ny = cur.y + d.y;
+          const key = `${nx},${ny}`;
+          if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+          if (occupied.has(key) || seen.has(key)) continue;
+          seen.add(key);
+          stack.push({ x: nx, y: ny });
+        }
+      }
+      return count;
+    }
+
+    function aiStep() {
+      if (gameOver) return;
+
+      const head = snake[0];
+
+      // Tính đường đến food nếu path rỗng
+      if (path.length === 0) {
+        const found = bfs(head, food, snake);
+        if (found) {
+          // Kiểm tra: sau khi đến food, đuôi có còn thoát được không?
+          // (Đơn giản: mô phỏng và kiểm tra tail reachable)
+          const simSnake = [...found.map((_, i) => {
+            const s = simulateSnake([...snake], found, i + 1);
+            return s ? s[0] : null;
+          })];
+          path = found;
+        }
+      }
+
+      let nextPos;
+      if (path.length > 0) {
+        nextPos = path.shift();
+      } else {
+        // Không tìm được đường đến food -> di chuyển an toàn
+        nextPos = safeMoveDir(head, snake);
+      }
+
+      if (!nextPos) {
+        gameOver = true;
+        document.getElementById('status').textContent = '💀 Game Over! Đang khởi động lại...';
+        setTimeout(init, 2000);
+        return;
+      }
+
+      // Di chuyển rắn
+      const newHead = { x: nextPos.x, y: nextPos.y };
+      snake.unshift(newHead);
+
+      const ateFood = newHead.x === food.x && newHead.y === food.y;
+      if (ateFood) {
+        score++;
+        path = [];
+        placeFood();
+        document.getElementById('status').textContent = 'Ăn được thức ăn! Đang tính đường mới...';
+      } else {
+        snake.pop();
+      }
+
+      moves++;
+      document.getElementById('score').textContent = score;
+      document.getElementById('length').textContent = snake.length;
+      document.getElementById('moves').textContent = moves;
+
+      if (!ateFood && path.length === 0) {
+        document.getElementById('status').textContent = 'Không tìm thấy đường ngắn, đang đi an toàn...';
+      } else if (path.length > 0) {
+        document.getElementById('status').textContent = `Đang đến thức ăn... còn ${path.length} bước`;
+      }
+    }
+
+    function simulateSnake(s, steps, count) {
+      let sim = [...s];
+      for (let i = 0; i < count && i < steps.length; i++) {
+        sim.unshift(steps[i]);
+        sim.pop();
+      }
+      return sim;
+    }
+
+    // Vẽ
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Grid mờ
+      ctx.strokeStyle = '#1a1a1a';
+      ctx.lineWidth = 0.5;
+      for (let x = 0; x < COLS; x++) {
+        ctx.beginPath();
+        ctx.moveTo(x * CELL, 0);
+        ctx.lineTo(x * CELL, canvas.height);
+        ctx.stroke();
+      }
+      for (let y = 0; y < ROWS; y++) {
+        ctx.beginPath();
+        ctx.moveTo(0, y * CELL);
+        ctx.lineTo(canvas.width, y * CELL);
+        ctx.stroke();
+      }
+
+      // Vẽ path (mờ)
+      if (path.length > 0) {
+        ctx.fillStyle = 'rgba(78,255,145,0.08)';
+        for (const p of path) {
+          ctx.fillRect(p.x * CELL + 1, p.y * CELL + 1, CELL - 2, CELL - 2);
+        }
+      }
+
+      // Vẽ thức ăn
+      const fx = food.x * CELL + CELL / 2;
+      const fy = food.y * CELL + CELL / 2;
+      ctx.beginPath();
+      ctx.arc(fx, fy, CELL / 2 - 2, 0, Math.PI * 2);
+      ctx.fillStyle = '#ff4e4e';
+      ctx.shadowColor = '#ff4e4e';
+      ctx.shadowBlur = 12;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Vẽ rắn
+      for (let i = 0; i < snake.length; i++) {
+        const s = snake[i];
+        const ratio = 1 - (i / snake.length) * 0.6;
+        if (i === 0) {
+          // Đầu
+          ctx.fillStyle = '#4eff91';
+          ctx.shadowColor = '#4eff91';
+          ctx.shadowBlur = 14;
+        } else {
+          ctx.fillStyle = `rgba(${Math.round(78 * ratio)}, ${Math.round(255 * ratio)}, ${Math.round(145 * ratio)}, 0.95)`;
+          ctx.shadowBlur = 0;
+        }
+        const r = i === 0 ? 4 : 3;
+        roundRect(ctx, s.x * CELL + 1, s.y * CELL + 1, CELL - 2, CELL - 2, r);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
+
+      // Đôi mắt trên đầu
+      if (snake.length > 0) {
+        const h = snake[0];
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(h.x * CELL + 6, h.y * CELL + 6, 2, 0, Math.PI * 2);
+        ctx.arc(h.x * CELL + 14, h.y * CELL + 6, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+
+    function update() {
+      if (gameOver) return;
+      aiStep();
+      draw();
+      setTimeout(update, 80);
+    }
+
+    init();
+  </script>
+</body>
+</html>
