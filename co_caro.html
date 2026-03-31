@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cờ Caro - Người vs Bot</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: linear-gradient(135deg, #1a1a2e, #16213e, #0f3460);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #eee;
+    }
+
+    h1 {
+      font-size: 2rem;
+      margin-bottom: 12px;
+      text-shadow: 0 0 20px #e94560;
+      letter-spacing: 2px;
+    }
+
+    #status {
+      font-size: 1.1rem;
+      margin-bottom: 14px;
+      min-height: 28px;
+      color: #f0c040;
+      font-weight: bold;
+    }
+
+    #board-wrapper {
+      overflow: auto;
+      max-width: 98vw;
+    }
+
+    #board {
+      display: grid;
+      grid-template-columns: repeat(15, 36px);
+      grid-template-rows: repeat(15, 36px);
+      border: 2px solid #e94560;
+      border-radius: 4px;
+      background: #0a1628;
+      gap: 0;
+    }
+
+    .cell {
+      width: 36px;
+      height: 36px;
+      border: 1px solid #1e3a5f;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      font-weight: bold;
+      transition: background 0.15s;
+      user-select: none;
+      position: relative;
+    }
+
+    .cell:hover:not(.taken) {
+      background: #1e3a5f;
+    }
+
+    .cell.taken { cursor: default; }
+
+    .cell.x { color: #e94560; }
+    .cell.o { color: #00d2d3; }
+
+    .cell.win-cell {
+      background: rgba(255, 220, 0, 0.18);
+      border-color: #ffd700;
+      border-radius: 3px;
+    }
+
+    #controls {
+      margin-top: 16px;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    button {
+      padding: 9px 24px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.95rem;
+      font-weight: bold;
+      transition: transform 0.1s, opacity 0.2s;
+    }
+
+    button:hover { opacity: 0.85; transform: scale(1.04); }
+
+    #btn-restart {
+      background: #e94560;
+      color: #fff;
+    }
+
+    #btn-undo {
+      background: #f0c040;
+      color: #1a1a2e;
+    }
+
+    label { font-size: 0.9rem; color: #aac; }
+
+    select {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: none;
+      background: #16213e;
+      color: #eee;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+
+    #score {
+      margin-top: 10px;
+      font-size: 0.92rem;
+      color: #aac;
+      display: flex;
+      gap: 24px;
+    }
+
+    .score-item span { font-weight: bold; color: #eee; }
+
+    #thinking {
+      display: none;
+      margin-top: 6px;
+      font-size: 0.85rem;
+      color: #00d2d3;
+      animation: blink 0.8s step-end infinite;
+    }
+
+    @keyframes blink { 50% { opacity: 0; } }
+  </style>
+</head>
+<body>
+
+<h1>Cờ Caro</h1>
+<div id="status">Lượt của bạn (X)</div>
+<div id="thinking">Bot đang suy nghĩ...</div>
+
+<div id="board-wrapper">
+  <div id="board"></div>
+</div>
+
+<div id="controls">
+  <button id="btn-restart">Chơi lại</button>
+  <button id="btn-undo">Hoàn tác</button>
+  <label>Độ khó:
+    <select id="difficulty">
+      <option value="easy">Dễ</option>
+      <option value="medium" selected>Trung bình</option>
+      <option value="hard">Khó</option>
+    </select>
+  </label>
+  <label>Bạn chơi:
+    <select id="side">
+      <option value="X" selected>X (đi trước)</option>
+      <option value="O">O (đi sau)</option>
+    </select>
+  </label>
+</div>
+
+<div id="score">
+  <div class="score-item">Bạn: <span id="score-human">0</span></div>
+  <div class="score-item">Bot: <span id="score-bot">0</span></div>
+  <div class="score-item">Hòa: <span id="score-draw">0</span></div>
+</div>
+
+<script>
+  const ROWS = 15, COLS = 15;
+  const boardEl = document.getElementById('board');
+  const statusEl = document.getElementById('status');
+  const thinkingEl = document.getElementById('thinking');
+  const diffSel = document.getElementById('difficulty');
+  const sideSel = document.getElementById('side');
+
+  let board, cells, humanMark, botMark, history;
+  let gameOver, humanTurn;
+  let scoreHuman = 0, scoreBot = 0, scoreDraw = 0;
+
+  /* ---------- Board Setup ---------- */
+  function initBoard() {
+    board = Array.from({ length: ROWS }, () => Array(COLS).fill(''));
+    history = [];
+    gameOver = false;
+
+    humanMark = sideSel.value;
+    botMark = humanMark === 'X' ? 'O' : 'X';
+    humanTurn = humanMark === 'X';
+
+    boardEl.innerHTML = '';
+    cells = [];
+
+    for (let r = 0; r < ROWS; r++) {
+      cells[r] = [];
+      for (let c = 0; c < COLS; c++) {
+        const el = document.createElement('div');
+        el.className = 'cell';
+        el.dataset.r = r;
+        el.dataset.c = c;
+        el.addEventListener('click', onCellClick);
+        boardEl.appendChild(el);
+        cells[r][c] = el;
+      }
+    }
+
+    updateStatus();
+
+    if (!humanTurn) {
+      setTimeout(botMove, 300);
+    }
+  }
+
+  /* ---------- Click Handler ---------- */
+  function onCellClick(e) {
+    if (gameOver || !humanTurn) return;
+    const r = +e.currentTarget.dataset.r;
+    const c = +e.currentTarget.dataset.c;
+    if (board[r][c]) return;
+    place(r, c, humanMark);
+    history.push([r, c]);
+    if (!checkEnd(r, c, humanMark)) {
+      humanTurn = false;
+      updateStatus();
+      thinkingEl.style.display = 'block';
+      setTimeout(botMove, 80);
+    }
+  }
+
+  /* ---------- Place piece ---------- */
+  function place(r, c, mark) {
+    board[r][c] = mark;
+    cells[r][c].textContent = mark;
+    cells[r][c].classList.add('taken', mark.toLowerCase());
+  }
+
+  function unplace(r, c) {
+    board[r][c] = '';
+    cells[r][c].textContent = '';
+    cells[r][c].className = 'cell';
+  }
+
+  /* ---------- Undo ---------- */
+  document.getElementById('btn-undo').addEventListener('click', () => {
+    if (gameOver || history.length < 2) return;
+    const [br, bc] = history.pop();
+    unplace(br, bc);
+    const [hr, hc] = history.pop();
+    unplace(hr, hc);
+    humanTurn = true;
+    updateStatus();
+  });
+
+  /* ---------- Win Check ---------- */
+  const DIRS = [[0,1],[1,0],[1,1],[1,-1]];
+
+  function getLine(r, c, mark, dr, dc) {
+    const line = [[r, c]];
+    for (let d of [-1, 1]) {
+      let nr = r + d * dr, nc = c + d * dc;
+      while (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && board[nr][nc] === mark) {
+        line.push([nr, nc]);
+        nr += d * dr; nc += d * dc;
+      }
+    }
+    return line;
+  }
+
+  function checkWin(r, c, mark) {
+    for (const [dr, dc] of DIRS) {
+      const line = getLine(r, c, mark, dr, dc);
+      if (line.length >= 5) return line;
+    }
+    return null;
+  }
+
+  function checkEnd(r, c, mark) {
+    const winLine = checkWin(r, c, mark);
+    if (winLine) {
+      winLine.forEach(([wr, wc]) => cells[wr][wc].classList.add('win-cell'));
+      gameOver = true;
+      const isHuman = mark === humanMark;
+      if (isHuman) { scoreHuman++; document.getElementById('score-human').textContent = scoreHuman; }
+      else { scoreBot++; document.getElementById('score-bot').textContent = scoreBot; }
+      statusEl.textContent = isHuman ? 'Bạn thắng! ' : 'Bot thắng! ';
+      thinkingEl.style.display = 'none';
+      return true;
+    }
+    if (board.every(row => row.every(v => v))) {
+      gameOver = true;
+      scoreDraw++;
+      document.getElementById('score-draw').textContent = scoreDraw;
+      statusEl.textContent = 'Hòa!';
+      thinkingEl.style.display = 'none';
+      return true;
+    }
+    return false;
+  }
+
+  function updateStatus() {
+    if (!gameOver) statusEl.textContent = humanTurn
+      ? `Lượt của bạn (${humanMark})`
+      : `Lượt của bot (${botMark})`;
+  }
+
+  /* ===================== BOT AI ===================== */
+
+  function botMove() {
+    thinkingEl.style.display = 'none';
+    if (gameOver) return;
+
+    const diff = diffSel.value;
+    let move;
+
+    if (diff === 'easy') {
+      move = botEasy();
+    } else if (diff === 'medium') {
+      move = botMedium();
+    } else {
+      move = botHard();
+    }
+
+    const [r, c] = move;
+    place(r, c, botMark);
+    history.push([r, c]);
+    if (!checkEnd(r, c, botMark)) {
+      humanTurn = true;
+      updateStatus();
+    }
+  }
+
+  /* Easy: random near existing pieces */
+  function botEasy() {
+    const empties = emptyCells();
+    if (empties.length === ROWS * COLS) return [7, 7];
+    shuffle(empties);
+    return empties[0];
+  }
+
+  /* Medium: block obvious win, else score-based */
+  function botMedium() {
+    // 1. Bot can win
+    const win = findWinning(botMark);
+    if (win) return win;
+    // 2. Block human
+    const block = findWinning(humanMark);
+    if (block) return block;
+    // 3. Score heuristic
+    return bestScoreMove(2);
+  }
+
+  /* Hard: deeper heuristic + threat patterns */
+  function botHard() {
+    const win = findWinning(botMark);
+    if (win) return win;
+    const block = findWinning(humanMark);
+    if (block) return block;
+    return bestScoreMove(3);
+  }
+
+  function findWinning(mark) {
+    const cands = candidateCells();
+    for (const [r, c] of cands) {
+      board[r][c] = mark;
+      const w = checkWin(r, c, mark);
+      board[r][c] = '';
+      if (w) return [r, c];
+    }
+    return null;
+  }
+
+  /* Heuristic scoring */
+  const SCORES = {
+    5: 1000000,
+    4: 10000,
+    '4o': 5000,  // open 4
+    3: 1000,
+    '3o': 500,
+    2: 100,
+    '2o': 50,
+    1: 10,
+  };
+
+  function evaluateCell(r, c, mark, opp) {
+    let score = 0;
+    for (const [dr, dc] of DIRS) {
+      score += patternScore(r, c, mark, dr, dc, mark);
+      score -= patternScore(r, c, opp, dr, dc, mark) * 1.1;
+    }
+    // prefer center
+    const cr = ROWS / 2, cc = COLS / 2;
+    score += (3 - Math.min(3, Math.abs(r - cr) + Math.abs(c - cc))) * 2;
+    return score;
+  }
+
+  function patternScore(r, c, mark, dr, dc, forMark) {
+    board[r][c] = forMark;
+    const line = getLine(r, c, mark, dr, dc);
+    const len = line.length;
+    board[r][c] = '';
+    if (len >= 5) return SCORES[5];
+    const openEnds = countOpenEnds(line, mark, dr, dc);
+    if (openEnds === 0) return 0;
+    if (openEnds === 2) return SCORES[len + 'o'] || SCORES[len] || 0;
+    return SCORES[len] || 0;
+  }
+
+  function countOpenEnds(line, mark, dr, dc) {
+    let open = 0;
+    const sorted = line.slice().sort((a, b) => a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]);
+    const [r0, c0] = sorted[0];
+    const [r1, c1] = sorted[sorted.length - 1];
+    const pr = r0 - dr, pc = c0 - dc;
+    const nr = r1 + dr, nc = c1 + dc;
+    if (pr >= 0 && pr < ROWS && pc >= 0 && pc < COLS && board[pr][pc] === '') open++;
+    if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && board[nr][nc] === '') open++;
+    return open;
+  }
+
+  function bestScoreMove(depth) {
+    const cands = candidateCells();
+    if (!cands.length) return [7, 7];
+    let best = -Infinity, bestMove = cands[0];
+    for (const [r, c] of cands) {
+      const s = evaluateCell(r, c, botMark, humanMark);
+      if (s > best) { best = s; bestMove = [r, c]; }
+    }
+    return bestMove;
+  }
+
+  /* Candidate cells: empty cells adjacent to occupied ones */
+  function candidateCells(radius = 2) {
+    const visited = new Set();
+    const result = [];
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (!board[r][c]) continue;
+        for (let dr = -radius; dr <= radius; dr++) {
+          for (let dc = -radius; dc <= radius; dc++) {
+            const nr = r + dr, nc = c + dc;
+            const key = nr * COLS + nc;
+            if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS && !board[nr][nc] && !visited.has(key)) {
+              visited.add(key);
+              result.push([nr, nc]);
+            }
+          }
+        }
+      }
+    }
+    // If board empty, start center
+    if (!result.length) return [[Math.floor(ROWS/2), Math.floor(COLS/2)]];
+    return result;
+  }
+
+  function emptyCells() {
+    const r = [];
+    for (let i = 0; i < ROWS; i++)
+      for (let j = 0; j < COLS; j++)
+        if (!board[i][j]) r.push([i, j]);
+    return r;
+  }
+
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+  }
+
+  /* ---------- Controls ---------- */
+  document.getElementById('btn-restart').addEventListener('click', initBoard);
+  sideSel.addEventListener('change', initBoard);
+
+  initBoard();
+</script>
+</body>
+</html>
