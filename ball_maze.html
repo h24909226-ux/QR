@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mê Cung - Bóng Tìm Đường</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    background: #0a0a18;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Courier New', monospace;
+    color: #4ecca3;
+    user-select: none;
+    overflow: hidden;
+}
+h1 {
+    margin-bottom: 16px;
+    font-size: 1.3rem;
+    letter-spacing: 5px;
+    text-transform: uppercase;
+    text-shadow: 0 0 18px #4ecca3, 0 0 40px rgba(78,204,163,0.3);
+}
+#wrap {
+    position: relative;
+}
+canvas {
+    display: block;
+    border: 1.5px solid rgba(78, 204, 163, 0.5);
+    box-shadow:
+        0 0 20px rgba(78, 204, 163, 0.25),
+        0 0 60px rgba(78, 204, 163, 0.08),
+        inset 0 0 30px rgba(0,0,0,0.5);
+}
+#info {
+    margin-top: 12px;
+    font-size: 0.78rem;
+    letter-spacing: 3px;
+    color: rgba(78, 204, 163, 0.65);
+    text-align: center;
+    height: 18px;
+    text-transform: uppercase;
+}
+</style>
+</head>
+<body>
+<h1>Mê Cung · Tìm Đường</h1>
+<div id="wrap"><canvas id="c"></canvas></div>
+<div id="info">Đang tạo mê cung...</div>
+
+<script>
+// ─────────────────────────────────────────────
+// CONFIG
+// ─────────────────────────────────────────────
+const COLS = 21, ROWS = 21;
+const CS   = 28;          // cell size px
+const REVEAL_MS   = 35;   // ms per cell reveal
+const BALL_SPEED  = CS / 260; // px per ms  (~1 cell per 260 ms)
+
+const CLR = {
+    bg      : '#0a0a18',
+    wall    : '#4ecca3',
+    wallDim : 'rgba(78,204,163,0.12)',
+    grid    : 'rgba(78,204,163,0.055)',
+    path    : 'rgba(255, 220, 60, 0.45)',
+    ball    : '#ff6b35',
+    glow    : 'rgba(255,107,53,0.55)',
+    start   : '#4ecca3',
+    end     : '#ff6535',
+};
+
+// ─────────────────────────────────────────────
+// CANVAS
+// ─────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const info   = document.getElementById('info');
+const W = COLS * CS, H = ROWS * CS;
+canvas.width = W; canvas.height = H;
+
+// ─────────────────────────────────────────────
+// MAZE DATA
+// ─────────────────────────────────────────────
+let wT, wR, wB, wL;   // walls (Uint8Array per row)
+let vis;               // revealed cells
+let genOrder;          // DFS visit order
+
+function initMaze() {
+    wT = []; wR = []; wB = []; wL = []; vis = []; genOrder = [];
+    for (let r = 0; r < ROWS; r++) {
+        wT[r] = new Uint8Array(COLS).fill(1);
+        wR[r] = new Uint8Array(COLS).fill(1);
+        wB[r] = new Uint8Array(COLS).fill(1);
+        wL[r] = new Uint8Array(COLS).fill(1);
+        vis[r] = new Uint8Array(COLS);
+    }
+}
+
+function generateMaze() {
+    const visited = Array.from({length: ROWS}, () => new Uint8Array(COLS));
+    const stack   = [{r: 0, c: 0}];
+    visited[0][0] = 1;
+    genOrder.push({r: 0, c: 0});
+
+    while (stack.length) {
+        const {r, c} = stack[stack.length - 1];
+        // Shuffle neighbors
+        const nbrs = [];
+        if (r > 0      && !visited[r-1][c]) nbrs.push({nr:r-1, nc:c,   d:0});
+        if (c < COLS-1 && !visited[r][c+1]) nbrs.push({nr:r,   nc:c+1, d:1});
+        if (r < ROWS-1 && !visited[r+1][c]) nbrs.push({nr:r+1, nc:c,   d:2});
+        if (c > 0      && !visited[r][c-1]) nbrs.push({nr:r,   nc:c-1, d:3});
+
+        if (nbrs.length) {
+            const {nr, nc, d} = nbrs[Math.floor(Math.random() * nbrs.length)];
+            // Remove wall between (r,c) and (nr,nc)
+            if (d === 0) { wT[r][c]  = 0; wB[nr][nc] = 0; }
+            if (d === 1) { wR[r][c]  = 0; wL[nr][nc] = 0; }
+            if (d === 2) { wB[r][c]  = 0; wT[nr][nc] = 0; }
+            if (d === 3) { wL[r][c]  = 0; wR[nr][nc] = 0; }
+            visited[nr][nc] = 1;
+            stack.push({r: nr, c: nc});
+            genOrder.push({r: nr, c: nc});
+        } else {
+            stack.pop();
+        }
+    }
+}
+
+// ─────────────────────────────────────────────
+// BFS PATHFINDING
+// ─────────────────────────────────────────────
+function bfs(sr, sc, er, ec) {
+    if (!vis[sr][sc] || !vis[er][ec]) return null;
+
+    const prev = Array.from({length: ROWS}, () => new Array(COLS).fill(null));
+    const seen = Array.from({length: ROWS}, () => new Uint8Array(COLS));
+    const queue = [{r: sr, c: sc}];
+    seen[sr][sc] = 1;
+
+    while (queue.length) {
+        const {r, c} = queue.shift();
+        if (r === er && c === ec) {
+            // Backtrack path
+            const path = [];
+            let cur = {r, c};
+            while (cur) { path.unshift(cur); cur = prev[cur.r][cur.c]; }
+            return path;
+        }
+        if (!wT[r][c] && r > 0      && !seen[r-1][c] && vis[r-1][c]) { seen[r-1][c]=1; prev[r-1][c]={r,c}; queue.push({r:r-1,c}); }
+        if (!wR[r][c] && c < COLS-1 && !seen[r][c+1] && vis[r][c+1]) { seen[r][c+1]=1; prev[r][c+1]={r,c}; queue.push({r,c:c+1}); }
+        if (!wB[r][c] && r < ROWS-1 && !seen[r+1][c] && vis[r+1][c]) { seen[r+1][c]=1; prev[r+1][c]={r,c}; queue.push({r:r+1,c}); }
+        if (!wL[r][c] && c > 0      && !seen[r][c-1] && vis[r][c-1]) { seen[r][c-1]=1; prev[r][c-1]={r,c}; queue.push({r,c:c-1}); }
+    }
+    return null;
+}
+
+// ─────────────────────────────────────────────
+// ANIMATION STATE
+// ─────────────────────────────────────────────
+const ER = ROWS - 1, EC = COLS - 1;
+
+let revealIdx      = 0;
+let lastRevealTime = 0;
+let path           = null;
+let pathIdx        = 1;
+let ballR = 0, ballC = 0;
+let ballX = CS / 2, ballY = CS / 2;
+let needPath       = true;
+let phase          = 'reveal'; // 'reveal' | 'run' | 'done'
+let doneAt         = 0;
+let particles      = [];
+let glowT          = 0;
+
+// ─────────────────────────────────────────────
+// DRAW HELPERS
+// ─────────────────────────────────────────────
+const px = c => c * CS;
+const py = r => r * CS;
+
+function drawGrid() {
+    ctx.strokeStyle = CLR.grid;
+    ctx.lineWidth   = 0.5;
+    ctx.beginPath();
+    for (let r = 0; r <= ROWS; r++) { ctx.moveTo(0, r*CS); ctx.lineTo(W, r*CS); }
+    for (let c = 0; c <= COLS; c++) { ctx.moveTo(c*CS, 0); ctx.lineTo(c*CS, H); }
+    ctx.stroke();
+}
+
+function drawWalls() {
+    // Base walls (all revealed)
+    ctx.strokeStyle = CLR.wall;
+    ctx.lineWidth   = 1.8;
+    ctx.lineCap     = 'square';
+    ctx.globalAlpha = 0.88;
+    ctx.beginPath();
+    for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+            if (!vis[r][c]) continue;
+            const cx = px(c), cy = py(r);
+            if (wT[r][c]) { ctx.moveTo(cx,    cy);    ctx.lineTo(cx+CS, cy); }
+            if (wR[r][c]) { ctx.moveTo(cx+CS, cy);    ctx.lineTo(cx+CS, cy+CS); }
+            if (wB[r][c]) { ctx.moveTo(cx,    cy+CS); ctx.lineTo(cx+CS, cy+CS); }
+            if (wL[r][c]) { ctx.moveTo(cx,    cy);    ctx.lineTo(cx,    cy+CS); }
+        }
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+}
+
+function drawFrontierGlow() {
+    const N = 6;
+    const start = Math.max(0, revealIdx - N);
+    ctx.shadowColor = CLR.wall;
+    ctx.lineWidth   = 2;
+    ctx.lineCap     = 'round';
+    for (let i = start; i < revealIdx && i < genOrder.length; i++) {
+        const {r, c} = genOrder[i];
+        const a = (i - start + 1) / N;
+        ctx.strokeStyle = `rgba(78,204,163,${a * 0.9})`;
+        ctx.shadowBlur  = 10 * a;
+        const cx = px(c), cy = py(r);
+        ctx.beginPath();
+        if (wT[r][c]) { ctx.moveTo(cx,    cy);    ctx.lineTo(cx+CS, cy); }
+        if (wR[r][c]) { ctx.moveTo(cx+CS, cy);    ctx.lineTo(cx+CS, cy+CS); }
+        if (wB[r][c]) { ctx.moveTo(cx,    cy+CS); ctx.lineTo(cx+CS, cy+CS); }
+        if (wL[r][c]) { ctx.moveTo(cx,    cy);    ctx.lineTo(cx,    cy+CS); }
+        ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+}
+
+function drawPath() {
+    if (!path || path.length < 2) return;
+    const from = Math.max(0, pathIdx - 1);
+    ctx.strokeStyle = CLR.path;
+    ctx.lineWidth   = 2.5;
+    ctx.lineCap     = 'round';
+    ctx.lineJoin    = 'round';
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    for (let i = from; i < path.length; i++) {
+        const bx = px(path[i].c) + CS/2;
+        const by = py(path[i].r) + CS/2;
+        i === from ? ctx.moveTo(bx, by) : ctx.lineTo(bx, by);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // End dot
+    const last = path[path.length - 1];
+    const pulse = 0.6 + 0.4 * Math.sin(glowT * 4);
+    ctx.fillStyle = `rgba(255, 107, 53, ${pulse * 0.7})`;
+    ctx.beginPath();
+    ctx.arc(px(last.c)+CS/2, py(last.r)+CS/2, CS*0.2, 0, Math.PI*2);
+    ctx.fill();
+}
+
+function drawMarkers() {
+    const t = glowT;
+    // Start (S)
+    if (vis[0][0]) {
+        ctx.fillStyle = 'rgba(78,204,163,0.18)';
+        ctx.fillRect(0, 0, CS, CS);
+        ctx.fillStyle = CLR.start;
+        ctx.font = `bold ${CS * 0.44}px Courier New`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('S', CS/2, CS/2);
+    }
+    // End (E) - pulsing
+    if (vis[ER][EC]) {
+        const a = 0.15 + 0.15 * Math.sin(t * 3);
+        ctx.fillStyle = `rgba(255,101,53,${a})`;
+        ctx.fillRect(px(EC), py(ER), CS, CS);
+        const ea = 0.7 + 0.3 * Math.sin(t * 3);
+        ctx.fillStyle = `rgba(255,107,53,${ea})`;
+        ctx.font = `bold ${CS * 0.44}px Courier New`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('E', px(EC)+CS/2, py(ER)+CS/2);
+    }
+}
+
+function drawBall(bx, by) {
+    // Outer glow halo
+    const halo = ctx.createRadialGradient(bx, by, 0, bx, by, CS * 0.75);
+    halo.addColorStop(0,   CLR.glow);
+    halo.addColorStop(0.5, 'rgba(255,107,53,0.15)');
+    halo.addColorStop(1,   'transparent');
+    ctx.beginPath(); ctx.arc(bx, by, CS*0.75, 0, Math.PI*2);
+    ctx.fillStyle = halo; ctx.fill();
+
+    // Inner ball (gradient sphere effect)
+    const ball = ctx.createRadialGradient(bx - CS*0.09, by - CS*0.09, CS*0.02, bx, by, CS*0.3);
+    ball.addColorStop(0,   '#ffd0a0');
+    ball.addColorStop(0.4, '#ff6b35');
+    ball.addColorStop(1,   '#aa2200');
+    ctx.beginPath(); ctx.arc(bx, by, CS * 0.3, 0, Math.PI*2);
+    ctx.fillStyle = ball; ctx.fill();
+
+    // Specular highlight
+    ctx.beginPath();
+    ctx.arc(bx - CS*0.08, by - CS*0.08, CS * 0.1, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.fill();
+}
+
+// ─────────────────────────────────────────────
+// PARTICLES
+// ─────────────────────────────────────────────
+function spawnParticles(bx, by) {
+    for (let i = 0; i < 60; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = 0.8 + Math.random() * 3.5;
+        particles.push({
+            x: bx, y: by,
+            vx: Math.cos(a) * s, vy: Math.sin(a) * s - 1.5,
+            r: 1.5 + Math.random() * 3,
+            life: 1,
+            hue: 15 + Math.floor(Math.random() * 50)
+        });
+    }
+}
+
+function updateParticles(dt) {
+    particles = particles.filter(p => p.life > 0.02);
+    for (const p of particles) {
+        p.x  += p.vx * dt * 0.055;
+        p.y  += p.vy * dt * 0.055;
+        p.vy += 0.04;
+        p.life -= dt * 0.0012;
+    }
+}
+
+function drawParticles() {
+    for (const p of particles) {
+        ctx.globalAlpha = p.life * p.life;
+        ctx.fillStyle   = `hsl(${p.hue}, 100%, 65%)`;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+}
+
+// ─────────────────────────────────────────────
+// MAIN LOOP
+// ─────────────────────────────────────────────
+let lastTime = 0;
+
+function loop(now) {
+    requestAnimationFrame(loop);
+    const dt  = Math.min(now - lastTime, 80); // cap at 80ms
+    lastTime  = now;
+    glowT    += dt * 0.001;
+
+    // ── 1. Reveal maze cells over time ──────────────────
+    if (revealIdx < genOrder.length) {
+        const toReveal = Math.floor((now - lastRevealTime) / REVEAL_MS);
+        if (toReveal > 0) {
+            for (let i = 0; i < toReveal && revealIdx < genOrder.length; i++) {
+                const {r, c} = genOrder[revealIdx++];
+                vis[r][c] = 1;
+            }
+            lastRevealTime = now;
+            needPath = true;
+        }
+        const pct = Math.round(revealIdx / genOrder.length * 100);
+        info.textContent = `Đang xây mê cung... ${pct}%`;
+    } else if (phase === 'reveal') {
+        phase    = 'run';
+        needPath = true;
+        info.textContent = 'Đang tìm đường...';
+    }
+
+    // ── 2. Update path (BFS) ─────────────────────────────
+    if (needPath && vis[ballR] && vis[ballR][ballC]) {
+        const found = bfs(ballR, ballC, ER, EC);
+        if (found) { path = found; pathIdx = 1; }
+        needPath = false;
+    }
+
+    // ── 3. Move ball along path ──────────────────────────
+    if (phase !== 'done' && path && pathIdx < path.length) {
+        const tgt = path[pathIdx];
+        const tx  = px(tgt.c) + CS/2;
+        const ty  = py(tgt.r) + CS/2;
+        const dx  = tx - ballX, dy = ty - ballY;
+        const d   = Math.sqrt(dx*dx + dy*dy);
+        const step = BALL_SPEED * dt;
+
+        if (d <= step + 0.5) {
+            ballX = tx; ballY = ty;
+            ballR = tgt.r; ballC = tgt.c;
+            pathIdx++;
+            needPath = true;
+        } else {
+            ballX += (dx / d) * step;
+            ballY += (dy / d) * step;
+        }
+    }
+
+    // ── 4. Win check ─────────────────────────────────────
+    if (phase !== 'done' && ballR === ER && ballC === EC) {
+        phase   = 'done';
+        doneAt  = now;
+        spawnParticles(ballX, ballY);
+        info.textContent = 'Tìm thấy đường! Khởi động lại...';
+        setTimeout(reset, 4200);
+    }
+
+    if (phase === 'done') updateParticles(dt);
+
+    // ── 5. Render ─────────────────────────────────────────
+    ctx.fillStyle = CLR.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    drawGrid();
+    drawMarkers();
+    drawPath();
+    drawWalls();
+    drawFrontierGlow();
+    drawBall(ballX, ballY);
+    drawParticles();
+
+    // Win overlay
+    if (phase === 'done') {
+        const elapsed = now - doneAt;
+        const pulse   = 0.5 + 0.5 * Math.sin(elapsed * 0.005);
+        ctx.fillStyle = `rgba(78,204,163,${0.07 * pulse})`;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.save();
+        ctx.textAlign    = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor  = CLR.wall;
+        ctx.shadowBlur   = 24;
+        ctx.globalAlpha  = pulse;
+        ctx.fillStyle    = CLR.wall;
+        ctx.font         = `bold ${CS * 0.95}px Courier New`;
+        ctx.fillText('HOÀN THÀNH!', W/2, H/2 - CS*0.7);
+        ctx.shadowBlur   = 0;
+        ctx.globalAlpha  = pulse * 0.7;
+        ctx.fillStyle    = 'rgba(255,220,60,0.9)';
+        ctx.font         = `${CS * 0.42}px Courier New`;
+        ctx.fillText('Đường ngắn nhất đã được tìm!', W/2, H/2 + CS*0.5);
+        ctx.restore();
+    }
+}
+
+// ─────────────────────────────────────────────
+// RESET
+// ─────────────────────────────────────────────
+function reset() {
+    initMaze();
+    generateMaze();
+    revealIdx      = 0;
+    lastRevealTime = performance.now();
+    path           = null;
+    pathIdx        = 1;
+    ballR = 0; ballC = 0;
+    ballX = CS/2; ballY = CS/2;
+    needPath   = true;
+    phase      = 'reveal';
+    particles  = [];
+    info.textContent = 'Đang tạo mê cung...';
+}
+
+// ─────────────────────────────────────────────
+// START
+// ─────────────────────────────────────────────
+initMaze();
+generateMaze();
+lastRevealTime = performance.now();
+requestAnimationFrame(t => { lastTime = t; loop(t); });
+</script>
+</body>
+</html>
